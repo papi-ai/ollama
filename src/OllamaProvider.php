@@ -17,12 +17,16 @@ namespace PapiAI\Ollama;
 use Generator;
 use PapiAI\Core\Contracts\EmbeddingProviderInterface;
 use PapiAI\Core\Contracts\ProviderInterface;
+use PapiAI\Core\Contracts\TransportInterface;
 use PapiAI\Core\Effort;
 use PapiAI\Core\EmbeddingResponse;
 use PapiAI\Core\Exception\AuthenticationException;
 use PapiAI\Core\Exception\ProviderException;
 use PapiAI\Core\Exception\RateLimitException;
 use PapiAI\Core\Exception\UnknownEffortException;
+use PapiAI\Core\Http\CurlTransport;
+use PapiAI\Core\Http\HttpRequest;
+use PapiAI\Core\Http\ProviderTransport;
 use PapiAI\Core\Http\Timeouts;
 use PapiAI\Core\Message;
 use PapiAI\Core\Response;
@@ -41,7 +45,8 @@ use RuntimeException;
  * tool calling, vision (multimodal), structured JSON output, and text embeddings.
  *
  * Authentication is optional (local by default). Configurable base URL defaults to
- * localhost:11434. All HTTP is done with ext-curl directly, with no HTTP abstraction layer.
+ * localhost:11434. All HTTP goes through core's transport,
+ * which uses ext-curl unless another is given.
  *
  * Common model families:
  * - llama3.1 (general purpose)
@@ -58,6 +63,8 @@ use RuntimeException;
  */
 class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
 {
+    private readonly ProviderTransport $http;
+
     /**
      * Create a new Ollama provider instance.
      *
@@ -65,6 +72,7 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      * @param string|null $defaultModel Model to use when a call names none; without either, calls throw
      * @param int    $defaultMaxTokens Maximum output tokens when not specified in options
      * @param Timeouts $timeouts How long to wait on the network
+     * @param TransportInterface|null $transport What carries the requests; a CurlTransport with those timeouts unless given
      */
     public function __construct(
         private readonly string $baseUrl = 'http://localhost:11434',
@@ -72,7 +80,9 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
         private readonly int $defaultMaxTokens = 4096,
         private readonly ?Effort $defaultEffort = null,
         private readonly Timeouts $timeouts = new Timeouts(),
+        ?TransportInterface $transport = null,
     ) {
+        $this->http = new ProviderTransport($this->getName(), $transport ?? new CurlTransport($timeouts));
     }
 
     /**
@@ -90,7 +100,7 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      * @throws AuthenticationException When authentication fails (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function chat(array $messages, array $options = []): Response
     {
@@ -110,7 +120,7 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      *
      * @return iterable<StreamChunk> Stream of text chunks, ending with a completion marker
      *
-     * @throws RuntimeException When the cURL request fails
+     * @throws RuntimeException When the request gets no answer
      */
     public function stream(array $messages, array $options = []): iterable
     {
@@ -188,7 +198,7 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      * @throws AuthenticationException When authentication fails (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     public function embed(string|array $input, array $options = []): EmbeddingResponse
     {
@@ -219,31 +229,14 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      * @throws AuthenticationException When authentication fails (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     protected function embeddingRequest(array $payload): array
     {
         $url = $this->baseUrl . '/api/embed';
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new RuntimeException("Ollama embedding API request failed: {$error}");
-        }
+        $answer = $this->http->send(new HttpRequest('POST', $url, ['Content-Type: application/json'], (string) json_encode($payload)));
+        $response = $answer->body;
+        $httpCode = $answer->status;
 
         $data = json_decode($response, true);
 
@@ -475,31 +468,14 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      * @throws AuthenticationException When authentication fails (HTTP 401)
      * @throws RateLimitException      When rate limits are exceeded (HTTP 429)
      * @throws ProviderException       When the API returns any other error (HTTP 4xx/5xx)
-     * @throws RuntimeException        When the cURL request itself fails
+     * @throws RuntimeException        When the request gets no answer
      */
     protected function request(array $payload): array
     {
         $url = $this->baseUrl . '/v1/chat/completions';
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new RuntimeException("Ollama API request failed: {$error}");
-        }
+        $answer = $this->http->send(new HttpRequest('POST', $url, ['Content-Type: application/json'], (string) json_encode($payload)));
+        $response = $answer->body;
+        $httpCode = $answer->status;
 
         $data = json_decode($response, true);
 
@@ -564,32 +540,29 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
     protected function streamRequest(array $payload): Generator
     {
         $url = $this->baseUrl . '/v1/chat/completions';
-        $ch = curl_init($url);
+        $stream = $this->http->stream(new HttpRequest(
+            'POST',
+            $url,
+            ['Content-Type: application/json'],
+            (string) json_encode($payload),
+        ));
 
-        $buffer = '';
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-            ],
-            CURLOPT_WRITEFUNCTION => function ($ch, $data) use (&$buffer) {
-                $buffer .= $data;
+        if ($stream->status >= 400) {
+            yield from $this->eventsIn($stream->status, '', $stream->body());
 
-                return strlen($data);
-            },
-        ]);
-        $this->timeouts->applyToStream($ch);
+            return;
+        }
 
-        curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-
-        yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
+        foreach ($stream->lines() as $line) {
+            yield from $this->eventsIn($stream->status, '', $line);
+        }
     }
 
     /**
      * The events of a streamed response, or the failure that came in their place: a request
      * that never reached the API, or one it refused.
+     *
+     * @param string $transportError Deprecated: the transport reports a request that got no answer, so nothing is passed here
      *
      * @return Generator<int, array<array-key, mixed>>
      */
