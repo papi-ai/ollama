@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 use PapiAI\Core\Effort;
 use PapiAI\Core\Factory\ComposerDiscovery;
+use PapiAI\Core\Http\Timeouts;
 use PapiAI\Ollama\OllamaProvider;
 use PapiAI\Ollama\OllamaProviderFactory;
 
@@ -37,7 +38,7 @@ describe('OllamaProviderFactory', function () {
     });
 
     it('takes what the constructor takes', function () {
-        expect(array_map(fn ($setting) => $setting->name, $this->factory->settings()))->toBe(['base_url', 'model', 'max_tokens', 'effort']);
+        expect(array_map(fn ($setting) => $setting->name, $this->factory->settings()))->toBe(['base_url', 'model', 'max_tokens', 'effort', 'connect_timeout', 'timeout', 'stream_idle_timeout']);
     });
 
     it('builds the provider from its settings', function () {
@@ -63,5 +64,15 @@ describe('OllamaProviderFactory', function () {
 
     it('needs no settings at all', function () {
         expect($this->factory->create([]))->toBeInstanceOf(OllamaProvider::class);
+    });
+
+    it('takes its timeouts from the settings, in seconds', function () {
+        $provider = $this->factory->create(['connect_timeout' => 5, 'timeout' => 120, 'stream_idle_timeout' => 30]);
+
+        expect(($this->property)($provider, 'timeouts'))->toEqual(new Timeouts(connect: 5, total: 120, idle: 30));
+    });
+
+    it('keeps the usual timeouts when none is set', function () {
+        expect(($this->property)($this->factory->create([]), 'timeouts'))->toEqual(new Timeouts());
     });
 });
