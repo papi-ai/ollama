@@ -41,6 +41,7 @@ final class OllamaProviderFactory extends AbstractProviderFactory
             new Setting('model', false, 'Default model; without one, every request must name its own'),
             new Setting('max_tokens', false, 'Default output ceiling, used when a request sets none'),
             new Setting('effort', false, 'Default reasoning effort, used when a request sets none'),
+            ...$this->timeoutSettings(),
         ];
     }
 
@@ -51,6 +52,7 @@ final class OllamaProviderFactory extends AbstractProviderFactory
             'defaultModel' => $values->stringOrNull('model'),
             'defaultMaxTokens' => $values->intOrNull('max_tokens'),
             'defaultEffort' => $values->effort(),
+            'timeouts' => $values->timeouts(),
         ]));
     }
 }

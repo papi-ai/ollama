@@ -23,6 +23,7 @@ use PapiAI\Core\Exception\AuthenticationException;
 use PapiAI\Core\Exception\ProviderException;
 use PapiAI\Core\Exception\RateLimitException;
 use PapiAI\Core\Exception\UnknownEffortException;
+use PapiAI\Core\Http\Timeouts;
 use PapiAI\Core\Message;
 use PapiAI\Core\Response;
 use PapiAI\Core\Role;
@@ -63,12 +64,14 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
      * @param string $baseUrl         Ollama server URL (defaults to localhost:11434)
      * @param string|null $defaultModel Model to use when a call names none; without either, calls throw
      * @param int    $defaultMaxTokens Maximum output tokens when not specified in options
+     * @param Timeouts $timeouts How long to wait on the network
      */
     public function __construct(
         private readonly string $baseUrl = 'http://localhost:11434',
         private readonly ?string $defaultModel = null,
         private readonly int $defaultMaxTokens = 4096,
         private readonly ?Effort $defaultEffort = null,
+        private readonly Timeouts $timeouts = new Timeouts(),
     ) {
     }
 
@@ -231,8 +234,10 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
                 'Content-Type: application/json',
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
@@ -485,8 +490,10 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
                 'Content-Type: application/json',
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
@@ -572,8 +579,10 @@ class OllamaProvider implements ProviderInterface, EmbeddingProviderInterface
                 return strlen($data);
             },
         ]);
+        $this->timeouts->applyToStream($ch);
 
         curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
 
         yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
     }
